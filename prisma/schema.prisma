@@ -1,0 +1,240 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─── Enums ──────────────────────────────────────────────────────────────────
+
+enum UserRole {
+  super_admin
+  org_admin
+  end_user
+}
+
+enum UserStatus {
+  active
+  suspended
+  deleted
+}
+
+enum OrgStatus {
+  active
+  suspended
+}
+
+enum AddressCategory {
+  home
+  office
+  delivery_point
+  other
+}
+
+enum AuditAction {
+  ADDRESS_CREATED
+  ADDRESS_UPDATED
+  ADDRESS_DELETED
+  USER_INVITED
+  USER_SUSPENDED
+  ROLE_CHANGED
+  LOGIN
+  LOGIN_FAILED
+  ROUTE_SIMULATED
+  ORG_CREATED
+  ORG_SUSPENDED
+  ORG_DELETED
+  USER_DELETED
+  SETTINGS_UPDATED
+  USER_IMPERSONATED
+}
+
+enum NotificationType {
+  address_shared
+  org_invite
+  admin_action
+  system
+}
+
+// ─── Models ─────────────────────────────────────────────────────────────────
+
+model Organization {
+  id                String      @id @default(uuid())
+  name              String      @unique
+  logoUrl           String?
+  primaryRegion     String      @default("RW")
+  addressCodePrefix String      @default("RW-KGL")
+  status            OrgStatus   @default(active)
+  ownerId           String
+  createdAt         DateTime    @default(now())
+  updatedAt         DateTime    @updatedAt
+  deletedAt         DateTime?
+
+  users         User[]
+  addresses     Address[]
+  auditLogs     AuditLog[]
+  orgSettings   OrgSettings?
+
+  @@index([status])
+}
+
+model User {
+  id           String     @id @default(uuid())
+  email        String     @unique
+  fullName     String
+  passwordHash String?    // Null for Google SSO users
+  avatarUrl    String?
+  role         UserRole   @default(end_user)
+  status       UserStatus @default(active)
+  orgId        String
+  lastActive   DateTime   @default(now())
+  createdAt    DateTime   @default(now())
+  updatedAt    DateTime   @updatedAt
+  deletedAt    DateTime?
+  anonymizedAt DateTime?
+
+  org           Organization   @relation(fields: [orgId], references: [id])
+  addresses     Address[]
+  routes        Route[]
+  notifications Notification[]
+  refreshTokens RefreshToken[]
+
+  @@index([orgId])
+  @@index([email])
+  @@index([status])
+}
+
+model RefreshToken {
+  id        String   @id @default(uuid())
+  token     String   @unique
+  userId    String
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([token])
+}
+
+model Address {
+  id                     String          @id @default(uuid())
+  code                   String          @unique
+  name                   String
+  category               AddressCategory @default(other)
+  description            String          @default("")
+  lat                    Float
+  lng                    Float
+  region                 String          @default("")
+  reverseGeocodedAddress String          @default("")
+  isPublic               Boolean         @default(false)
+  userId                 String
+  orgId                  String
+  createdAt              DateTime        @default(now())
+  updatedAt              DateTime        @updatedAt
+
+  user          User           @relation(fields: [userId], references: [id])
+  org           Organization   @relation(fields: [orgId], references: [id])
+  routesAsDestination Route[]
+
+  @@index([orgId])
+  @@index([userId])
+  @@index([code])
+  @@index([isPublic])
+}
+
+model Route {
+  id               String   @id @default(uuid())
+  name             String   @default("")
+  originLat        Float
+  originLng        Float
+  originName       String
+  destinationId    String
+  destinationName  String
+  // Stored as JSON array of [lng, lat] pairs (GeoJSON LineString coordinates)
+  coordinates      Json
+  distanceKm       Float
+  estimatedMinutes Int
+  qualityScore     Int      // 0-100
+  userId           String
+  createdAt        DateTime @default(now())
+
+  user        User    @relation(fields: [userId], references: [id])
+  destination Address @relation(fields: [destinationId], references: [id])
+
+  @@index([userId])
+}
+
+// Append-only — no updates or deletes ever
+model AuditLog {
+  id           String      @id @default(uuid())
+  timestamp    DateTime    @default(now())
+  userId       String      // Not a FK — entries survive user deletion
+  userName     String
+  action       AuditAction
+  resourceType String      @default("")
+  resourceId   String      @default("")
+  resourceName String      @default("")
+  ipAddress    String      @default("")
+  orgId        String      // Not a FK — entries survive org deletion
+  orgName      String
+  details      String      @default("")
+
+  // Read-only relation for querying — no cascade
+  org Organization @relation(fields: [orgId], references: [id])
+
+  @@index([orgId])
+  @@index([userId])
+  @@index([action])
+  @@index([timestamp])
+}
+
+model Notification {
+  id        String           @id @default(uuid())
+  type      NotificationType
+  title     String
+  message   String
+  isRead    Boolean          @default(false)
+  userId    String
+  createdAt DateTime         @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([isRead])
+}
+
+model OrgSettings {
+  id                String   @id @default(uuid())
+  orgId             String   @unique
+  name              String
+  logoUrl           String?
+  primaryRegion     String
+  addressCodePrefix String
+  updatedAt         DateTime @updatedAt
+
+  org Organization @relation(fields: [orgId], references: [id])
+}
+
+model SystemSettings {
+  id                  String   @id @default(uuid())
+  maintenanceMode     Boolean  @default(false)
+  newSignupsEnabled   Boolean  @default(true)
+  googleSsoEnabled    Boolean  @default(true)
+  addressCodeFormat   String   @default("XX-XXX-XXXX")
+  updatedAt           DateTime @updatedAt
+}
+
+model PasswordResetToken {
+  id        String   @id @default(uuid())
+  tokenHash String   @unique
+  email     String
+  expiresAt DateTime
+  used      Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  @@index([tokenHash])
+  @@index([email])
+}
